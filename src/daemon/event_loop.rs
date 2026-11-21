@@ -99,8 +99,6 @@ fn dispatch_tray_and_menu_events(core: &Arc<DaemonCore>) -> bool {
     should_quit
 }
 
-/// Runs the platform-native headless tray event loop on the main thread.
-/// Does not initialize any GUI toolkit (egui/wgpu/OpenGL).
 #[cfg(target_os = "windows")]
 pub fn run_headless_tray_loop(
     core: Arc<DaemonCore>,

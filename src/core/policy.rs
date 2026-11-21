@@ -19,11 +19,6 @@ pub enum PolicyOutcome {
     PromptUser,
 }
 
-/// Evaluates an incoming SSH signing request according to strict precedence:
-/// 1. Vault unlocked & Agent not paused
-/// 2. Blacklist rules
-/// 3. Whitelist rules
-/// 4. Approval mode & active session cache
 pub fn evaluate_request(
     auth_status: &AuthStatus,
     agent_paused: bool,
@@ -113,7 +108,6 @@ pub fn rule_matches(rule: &AccessRule, request: &SignRequest) -> bool {
     }
 }
 
-/// Case-insensitive wildcard matcher supporting `*` (matches zero or more chars).
 pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.to_lowercase().chars().collect();
     let t: Vec<char> = text.to_lowercase().chars().collect();
@@ -314,5 +308,86 @@ mod tests {
         assert!(wildcard_match("*github.com", "git@github.com"));
         assert!(wildcard_match("SHA256:abcdef*", "SHA256:AbCdEf123456"));
         assert!(!wildcard_match("gitlab*", "git@github.com"));
+    }
+
+    #[test]
+    fn approval_modes_always_ask_auto_approve_and_deny_all() {
+        let req = sample_req();
+        let now = Utc::now();
+        let cache = vec![SessionApprovalInfo {
+            key_fingerprint: req.key_fingerprint.clone(),
+            key_name: req.key_name.clone(),
+            client_process: req.client_process.clone(),
+            expires_at: now + Duration::minutes(5),
+        }];
+
+        let always_ask = AppConfig {
+            approval_mode: ApprovalMode::AlwaysAsk,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_request(&unlocked(), false, &always_ask, &cache, &req, now),
+            PolicyOutcome::PromptUser
+        );
+
+        let auto_approve = AppConfig {
+            approval_mode: ApprovalMode::AutoApprove,
+            ..Default::default()
+        };
+        assert!(matches!(
+            evaluate_request(&unlocked(), false, &auto_approve, &[], &req, now),
+            PolicyOutcome::Allow {
+                outcome: DecisionOutcome::ApprovedAuto,
+                ..
+            }
+        ));
+
+        let deny_all = AppConfig {
+            approval_mode: ApprovalMode::DenyAll,
+            ..Default::default()
+        };
+        assert!(matches!(
+            evaluate_request(&unlocked(), false, &deny_all, &[], &req, now),
+            PolicyOutcome::Deny {
+                outcome: DecisionOutcome::DeniedPolicy,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn disabled_and_empty_rules_are_ignored_and_key_rule_status_works() {
+        let mut disabled_rule = rule(RuleTarget::KeyFingerprint, "Work GitHub");
+        disabled_rule.enabled = false;
+        let empty_rule = rule(RuleTarget::KeyFingerprint, "   ");
+
+        let cfg = AppConfig {
+            whitelist: vec![disabled_rule, empty_rule, rule(RuleTarget::KeyFingerprint, "*GitHub")],
+            blacklist: vec![rule(RuleTarget::KeyFingerprint, "SHA256:Blocked*")],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            key_rule_status(&cfg, "SHA256:AbCdEf123456", "Work GitHub"),
+            (true, false)
+        );
+        assert_eq!(
+            key_rule_status(&cfg, "SHA256:Blocked123", "Personal"),
+            (false, true)
+        );
+        assert_eq!(
+            key_rule_status(&cfg, "SHA256:Other", "Other"),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn wildcard_match_edge_cases() {
+        assert!(wildcard_match("", ""));
+        assert!(!wildcard_match("", "abc"));
+        assert!(wildcard_match("***", "anything"));
+        assert!(wildcard_match("a***b*c", "axxxbyyyc"));
+        assert!(!wildcard_match("a***b*c", "axxxbyyy"));
+        assert!(wildcard_match("*ÜBER*", "my-über-host"));
     }
 }

@@ -3,6 +3,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::core::models::{AuthStatus, LanguagePreference, SyncStatus};
 use crate::i18n::Text;
+use crate::ui::render_shield_rgba;
 
 pub const MENU_OPEN_MAIN: &str = "open_main";
 pub const MENU_SYNC_NOW: &str = "sync_now";
@@ -175,74 +176,66 @@ fn build_menu(state: &TrayViewState) -> Result<Menu, String> {
     Ok(menu)
 }
 
-/// Procedurally renders a crisp 32x32 RGBA shield icon with a status dot.
-/// Eliminates runtime asset path issues and keeps the binary self-contained.
 fn render_tray_icon(badge: TrayBadge) -> Result<Icon, String> {
-    const SIZE: usize = 32;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-
     let shield_color: [u8; 4] = match badge {
         TrayBadge::LoggedOutOrLocked => [110, 122, 140, 255],
         TrayBadge::Paused => [130, 138, 152, 255],
         TrayBadge::Ready | TrayBadge::Syncing | TrayBadge::PendingApproval => [23, 93, 220, 255],
     };
-    let inner_color: [u8; 4] = [245, 248, 255, 255];
+    let dot_color = match badge {
+        TrayBadge::Ready => [34, 197, 94, 255],
+        TrayBadge::Syncing => [56, 189, 248, 255],
+        TrayBadge::PendingApproval => [245, 158, 11, 255],
+        TrayBadge::Paused => [148, 163, 184, 255],
+        TrayBadge::LoggedOutOrLocked => [239, 68, 68, 255],
+    };
+    let rgba = render_shield_rgba(shield_color, Some(dot_color), true);
+    Icon::from_rgba(rgba, 32, 32).map_err(|e| format!("Failed to construct tray RGBA icon: {e}"))
+}
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let fx = (x as f32 + 0.5) / SIZE as f32;
-            let fy = (y as f32 + 0.5) / SIZE as f32;
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
 
-            // Shield silhouette
-            let dx = (fx - 0.5).abs();
-            let in_top = (0.08..=0.55).contains(&fy) && dx <= 0.38;
-            let in_bottom = fy > 0.55 && fy <= 0.92 && dx <= 0.38 * (1.0 - ((fy - 0.55) / 0.37).powf(1.25));
+    use super::*;
 
-            let mut px = [0u8; 4];
-            if in_top || in_bottom {
-                px = shield_color;
-
-                // Right-half vertical split accent (Bitwarden-inspired)
-                if fx >= 0.5 && dx <= 0.28 && (0.17..=0.78).contains(&fy) {
-                    let inner_ok = fy <= 0.55
-                        || dx <= 0.28 * (1.0 - ((fy - 0.55) / 0.28).clamp(0.0, 1.0));
-                    if inner_ok {
-                        px = inner_color;
-                    }
-                }
-
-                // Minimal key glyph on left half
-                let key_ring_dist = ((fx - 0.35).powi(2) + (fy - 0.42).powi(2)).sqrt();
-                let key_shaft = (0.33..=0.38).contains(&fx) && (0.48..=0.68).contains(&fy);
-                let key_tooth = (0.38..=0.44).contains(&fx)
-                    && ((0.57..=0.61).contains(&fy) || (0.64..=0.68).contains(&fy));
-                if (0.04..=0.095).contains(&key_ring_dist) || key_shaft || key_tooth {
-                    px = inner_color;
-                }
-            }
-
-            // Status dot at bottom-right corner
-            let dot_dist = ((fx - 0.80).powi(2) + (fy - 0.80).powi(2)).sqrt();
-            if dot_dist <= 0.19 {
-                let dot_color = match badge {
-                    TrayBadge::Ready => [34, 197, 94, 255],           // Green
-                    TrayBadge::Syncing => [56, 189, 248, 255],        // Sky Blue
-                    TrayBadge::PendingApproval => [245, 158, 11, 255], // Amber
-                    TrayBadge::Paused => [148, 163, 184, 255],        // Slate
-                    TrayBadge::LoggedOutOrLocked => [239, 68, 68, 255], // Red
-                };
-                if dot_dist <= 0.145 {
-                    px = dot_color;
-                } else {
-                    px = [20, 24, 32, 255]; // Crisp outline ring
-                }
-            }
-
-            let idx = (y * SIZE + x) * 4;
-            rgba[idx..idx + 4].copy_from_slice(&px);
+    fn base_state() -> TrayViewState {
+        TrayViewState {
+            auth_status: AuthStatus::Unlocked {
+                email: "a@b.c".to_string(),
+                server_url: "https://vault.bitwarden.com".to_string(),
+            },
+            sync_status: SyncStatus::Success {
+                last_sync: Utc::now(),
+            },
+            agent_paused: false,
+            key_count: 3,
+            pending_approval_count: 0,
+            language: LanguagePreference::EnUs,
         }
     }
 
-    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
-        .map_err(|e| format!("Failed to construct tray RGBA icon: {e}"))
+    #[test]
+    fn tray_badge_precedence_and_bilingual_tooltips() {
+        let mut s = base_state();
+        assert_eq!(s.badge(), TrayBadge::Ready);
+        assert!(s.tooltip().contains("Active · 3 keys"));
+
+        s.sync_status = SyncStatus::Syncing;
+        assert_eq!(s.badge(), TrayBadge::Syncing);
+        assert!(s.tooltip().contains("Syncing keys"));
+
+        s.agent_paused = true;
+        assert_eq!(s.badge(), TrayBadge::Paused);
+        assert!(s.tooltip().contains("Agent paused"));
+
+        s.auth_status = AuthStatus::LoggedOut;
+        assert_eq!(s.badge(), TrayBadge::LoggedOutOrLocked);
+        assert!(s.tooltip().contains("Signed out"));
+
+        s.pending_approval_count = 2;
+        s.language = LanguagePreference::ZhCn;
+        assert_eq!(s.badge(), TrayBadge::PendingApproval);
+        assert!(s.tooltip().contains("等待 SSH 签名确认 (2)"));
+    }
 }

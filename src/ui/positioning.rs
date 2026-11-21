@@ -3,8 +3,6 @@ use egui::{Pos2, Vec2};
 const MARGIN_X: f32 = 16.0;
 const MARGIN_Y: f32 = 16.0;
 
-/// Computes the initial bottom-right outer position (in logical egui points)
-/// respecting the OS taskbar/work area when available before window creation.
 pub fn initial_bottom_right_position(window_size: Vec2) -> Option<Pos2> {
     #[cfg(target_os = "windows")]
     {
@@ -17,8 +15,6 @@ pub fn initial_bottom_right_position(window_size: Vec2) -> Option<Pos2> {
     }
 }
 
-/// Fallback runtime positioning using egui's viewport monitor info for macOS / Linux
-/// (or if pre-launch OS work area detection wasn't available).
 pub fn fallback_bottom_right_position(ctx: &egui::Context, window_size: Vec2) -> Option<Pos2> {
     let monitor_size = ctx.input(|i| i.viewport().monitor_size)?;
     let taskbar_safe_bottom = 56.0;
@@ -37,7 +33,6 @@ fn compute_windows_bottom_right(window_size: Vec2) -> Option<Pos2> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 
     unsafe {
-        // Ensure we read physical pixels matching winit's per-monitor DPI awareness
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let mut work_area: RECT = std::mem::zeroed();

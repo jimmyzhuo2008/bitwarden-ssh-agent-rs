@@ -1,3 +1,4 @@
+pub mod peer_context;
 pub mod protocol;
 pub mod server;
 pub mod signer;
@@ -19,15 +20,10 @@ pub fn default_agent_pipe_name() -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
-            && !xdg.trim().is_empty()
-        {
-            return std::path::PathBuf::from(xdg)
-                .join("bw-ssh-agent.sock")
-                .display()
-                .to_string();
+        if let Ok(dir) = crate::transport::private_runtime_dir() {
+            return dir.join("agent.sock").display().to_string();
         }
-        let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+        let user = crate::transport::sanitized_user_tag();
         std::env::temp_dir()
             .join(format!("bw-ssh-agent-{user}.sock"))
             .display()
@@ -56,6 +52,37 @@ pub fn format_agent_endpoint(configured: &str) -> String {
             default_agent_pipe_name()
         } else {
             trimmed.to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_endpoint_is_non_empty() {
+        assert!(!default_agent_pipe_name().trim().is_empty());
+    }
+
+    #[test]
+    fn format_agent_endpoint_handles_empty_custom_and_prefixed() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(format_agent_endpoint(""), r"\\.\pipe\openssh-ssh-agent");
+            assert_eq!(format_agent_endpoint("  bw-ssh-agent  "), r"\\.\pipe\bw-ssh-agent");
+            assert_eq!(
+                format_agent_endpoint(r"\\.\pipe\custom"),
+                r"\\.\pipe\custom"
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(!format_agent_endpoint("   ").is_empty());
+            assert_eq!(
+                format_agent_endpoint(" /tmp/my-agent.sock "),
+                "/tmp/my-agent.sock"
+            );
         }
     }
 }

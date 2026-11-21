@@ -5,9 +5,16 @@ pub mod theme;
 
 use egui::{Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, Vec2};
 
-pub fn build_window_icon() -> egui::IconData {
+pub fn render_shield_rgba(
+    shield_color: [u8; 4],
+    dot_color: Option<[u8; 4]>,
+    with_key_glyph: bool,
+) -> Vec<u8> {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let inner_color: [u8; 4] = [245, 248, 255, 255];
+    let right_half_max = if with_key_glyph { 0.28 } else { 0.27 };
+
     for y in 0..SIZE {
         for x in 0..SIZE {
             let fx = (x as f32 + 0.5) / SIZE as f32;
@@ -17,34 +24,57 @@ pub fn build_window_icon() -> egui::IconData {
             let in_bottom = fy > 0.55
                 && fy <= 0.92
                 && dx <= 0.38 * (1.0 - ((fy - 0.55) / 0.37).powf(1.25));
-            let px = if in_top || in_bottom {
-                if fx >= 0.5 && dx <= 0.27 && (0.17..=0.78).contains(&fy) {
+
+            let mut px = [0u8; 4];
+            if in_top || in_bottom {
+                px = shield_color;
+
+                if fx >= 0.5 && dx <= right_half_max && (0.17..=0.78).contains(&fy) {
                     let inner_ok = fy <= 0.55
-                        || dx <= 0.27 * (1.0 - ((fy - 0.55) / 0.28).clamp(0.0, 1.0));
+                        || dx <= right_half_max * (1.0 - ((fy - 0.55) / 0.28).clamp(0.0, 1.0));
                     if inner_ok {
-                        [245, 248, 255, 255]
-                    } else {
-                        [23, 93, 220, 255]
+                        px = inner_color;
                     }
-                } else {
-                    [23, 93, 220, 255]
                 }
-            } else {
-                [0, 0, 0, 0]
-            };
+
+                if with_key_glyph {
+                    let key_ring_dist = ((fx - 0.35).powi(2) + (fy - 0.42).powi(2)).sqrt();
+                    let key_shaft = (0.33..=0.38).contains(&fx) && (0.48..=0.68).contains(&fy);
+                    let key_tooth = (0.38..=0.44).contains(&fx)
+                        && ((0.57..=0.61).contains(&fy) || (0.64..=0.68).contains(&fy));
+                    if (0.04..=0.095).contains(&key_ring_dist) || key_shaft || key_tooth {
+                        px = inner_color;
+                    }
+                }
+            }
+
+            if let Some(dc) = dot_color {
+                let dot_dist = ((fx - 0.80).powi(2) + (fy - 0.80).powi(2)).sqrt();
+                if dot_dist <= 0.19 {
+                    px = if dot_dist <= 0.145 {
+                        dc
+                    } else {
+                        [20, 24, 32, 255]
+                    };
+                }
+            }
+
             let idx = (y * SIZE + x) * 4;
             rgba[idx..idx + 4].copy_from_slice(&px);
         }
     }
 
+    rgba
+}
+
+pub fn build_window_icon() -> egui::IconData {
     egui::IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
+        rgba: render_shield_rgba([23, 93, 220, 255], None, false),
+        width: 32,
+        height: 32,
     }
 }
 
-/// Full-width uniform section card so every panel aligns symmetrically to left & right edges.
 pub fn section_card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::NONE
         .fill(theme::card_fill(ui))
@@ -58,7 +88,6 @@ pub fn section_card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> 
         .inner
 }
 
-/// Subtle inset container used for individual list rows or empty-state blocks inside a card.
 pub fn inset_box<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let fill = ui.visuals().faint_bg_color;
     let stroke = Stroke::new(
@@ -81,7 +110,32 @@ pub fn inset_box<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// Standard desktop settings row: title + muted subtitle on the left, control right-aligned.
+pub fn empty_state_box(ui: &mut Ui, message: &str) {
+    inset_box(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(message)
+                    .size(12.0)
+                    .color(theme::muted_text(ui)),
+            );
+        });
+    });
+}
+
+pub fn danger_remove_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let btn = Button::new(
+        RichText::new(label)
+            .size(11.5)
+            .color(theme::danger(ui)),
+    )
+    .fill(Color32::from_rgba_unmultiplied(220, 38, 38, 16))
+    .stroke(Stroke::new(
+        1.0,
+        Color32::from_rgba_unmultiplied(220, 38, 38, 60),
+    ));
+    ui.add(btn)
+}
+
 pub fn setting_row(
     ui: &mut Ui,
     title: &str,
@@ -108,7 +162,6 @@ pub fn setting_row(
     });
 }
 
-/// Clean pill-style toggle button for segmented controls (e.g., Whitelist/Blacklist, Theme).
 pub fn segment_button(
     ui: &mut Ui,
     selected: bool,
@@ -160,5 +213,26 @@ pub fn short_fingerprint(fp: &str) -> String {
         fp.to_string()
     } else {
         format!("{}...{}", &fp[..18], &fp[fp.len() - 6..])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_fingerprint_and_render_shield_rgba() {
+        assert_eq!(short_fingerprint("SHA256:short"), "SHA256:short");
+        let long = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789";
+        let short = short_fingerprint(long);
+        assert!(short.contains("..."));
+        assert_eq!(short.len(), 27);
+
+        let no_dot = render_shield_rgba([23, 93, 220, 255], None, false);
+        assert_eq!(no_dot.len(), 32 * 32 * 4);
+
+        let with_dot = render_shield_rgba([23, 93, 220, 255], Some([34, 197, 94, 255]), true);
+        assert_eq!(with_dot.len(), 32 * 32 * 4);
+        assert_ne!(no_dot, with_dot);
     }
 }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
 use crate::core::models::{
-    ApprovalAction, AuditEntry, DaemonSnapshot, SignRequest, TwoFactorChallenge,
+    ApprovalAction, AuditEntry, DaemonSnapshot, McpSnapshot, SignRequest, TwoFactorChallenge,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,6 +10,7 @@ pub enum IpcRequest {
     Ping,
     FocusOrOpenMain,
     GetSnapshot,
+    GetMcpSnapshot,
     LoginPassword {
         server_url: String,
         email: String,
@@ -53,7 +54,8 @@ pub enum IpcRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcResponse {
     Ok,
-    Snapshot(DaemonSnapshot),
+    Snapshot(Box<DaemonSnapshot>),
+    McpSnapshot(McpSnapshot),
     TwoFactorRequired(TwoFactorChallenge),
     NewDeviceVerificationRequired { message: String },
     PendingApproval(Option<SignRequest>),

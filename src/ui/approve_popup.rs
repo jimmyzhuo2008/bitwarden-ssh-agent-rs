@@ -130,7 +130,6 @@ impl eframe::App for ApprovePopupApp {
             return;
         }
 
-        // Keyboard shortcuts: Enter -> ApproveOnce, Escape -> Deny
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.submit_and_close(&ctx, ApprovalAction::Deny);
             return;
@@ -150,7 +149,6 @@ impl eframe::App for ApprovePopupApp {
         egui::CentralPanel::default()
             .frame(outer_frame)
             .show(ui, |ui| {
-                // Top progress bar strip
                 let bar_rect = ui.available_rect_before_wrap();
                 let strip = egui::Rect::from_min_size(
                     bar_rect.min,
@@ -175,7 +173,6 @@ impl eframe::App for ApprovePopupApp {
                 ui.add_space(4.0);
 
                 Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
-                    // Draggable title bar
                     let header_resp = ui
                         .horizontal(|ui| {
                             pill_badge(ui, "SSH", theme::accent(ui));
@@ -211,7 +208,6 @@ impl eframe::App for ApprovePopupApp {
 
                     ui.add_space(6.0);
 
-                    // Request metadata card
                     Frame::NONE
                         .fill(theme::card_fill(ui))
                         .stroke(theme::card_stroke(ui))
@@ -283,7 +279,6 @@ impl eframe::App for ApprovePopupApp {
 
                     ui.add_space(10.0);
 
-                    // Primary action buttons
                     let btn_w = (ui.available_width() - 16.0) / 3.0;
                     ui.horizontal(|ui| {
                         let approve_btn = Button::new(
@@ -318,7 +313,6 @@ impl eframe::App for ApprovePopupApp {
 
                     ui.add_space(6.0);
 
-                    // Quick Whitelist / Blacklist row
                     ui.horizontal(|ui| {
                         if ui
                             .add(
@@ -359,7 +353,6 @@ impl eframe::App for ApprovePopupApp {
                 });
             });
 
-        // Smooth countdown repaint at ~10 FPS
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 }

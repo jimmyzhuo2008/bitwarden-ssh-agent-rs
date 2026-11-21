@@ -7,14 +7,22 @@ mod core;
 mod daemon;
 mod i18n;
 mod ipc;
+mod mcp;
+mod transport;
 mod ui;
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum UiMode {
     Main,
     Approve,
+}
+
+#[derive(Debug, Subcommand)]
+enum CliCommand {
+    #[command(about = "Run the read-only MCP (Model Context Protocol) server over stdio")]
+    Mcp,
 }
 
 #[derive(Debug, Parser)]
@@ -24,29 +32,43 @@ enum UiMode {
     about = "Lightweight cross-platform Bitwarden SSH Agent desktop client"
 )]
 struct Cli {
-    /// Run an on-demand egui UI subprocess instead of the resident tray/sync daemon
-    #[arg(long, value_enum)]
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+
+    #[arg(
+        long,
+        help = "Run the read-only MCP (Model Context Protocol) server over stdio"
+    )]
+    mcp: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Run an on-demand egui UI subprocess instead of the resident tray/sync daemon"
+    )]
     ui: Option<UiMode>,
 
-    /// Pending approval request ID (used with --ui approve)
-    #[arg(long)]
+    #[arg(long, help = "Pending approval request ID (used with --ui approve)")]
     request_id: Option<String>,
 
-    /// Open the control panel window right after starting the daemon
-    #[arg(long)]
+    #[arg(long, help = "Open the control panel window right after starting the daemon")]
     open: bool,
 }
 
 fn main() {
     let cli = Cli::parse();
 
-    let result = match cli.ui {
-        None => daemon::run(cli.open),
-        Some(UiMode::Main) => ui::main_window::run(),
-        Some(UiMode::Approve) => match cli.request_id {
-            Some(id) => ui::approve_popup::run(id),
-            None => Err("--request-id is required when using --ui approve".to_string()),
-        },
+    let result = if matches!(cli.command, Some(CliCommand::Mcp)) || cli.mcp {
+        mcp::run_stdio()
+    } else {
+        match cli.ui {
+            None => daemon::run(cli.open),
+            Some(UiMode::Main) => ui::main_window::run(),
+            Some(UiMode::Approve) => match cli.request_id {
+                Some(id) => ui::approve_popup::run(id),
+                None => Err("--request-id is required when using --ui approve".to_string()),
+            },
+        }
     };
 
     if let Err(err) = result {

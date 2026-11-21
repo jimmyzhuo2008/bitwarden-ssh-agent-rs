@@ -46,6 +46,17 @@ pub struct AccessRule {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKeyRule {
+    pub id: String,
+    pub host_pattern: String,
+    pub key_fingerprint: String,
+    pub key_name: String,
+    pub note: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TwoFactorProvider {
     Authenticator,
@@ -212,4 +223,31 @@ pub struct DaemonSnapshot {
     pub session_approvals: Vec<SessionApprovalInfo>,
     pub audit_logs: Vec<AuditEntry>,
     pub config: crate::config::AppConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultState {
+    LoggedOut,
+    Locked,
+    Unlocked,
+}
+
+impl From<&AuthStatus> for VaultState {
+    fn from(status: &AuthStatus) -> Self {
+        match status {
+            AuthStatus::LoggedOut => Self::LoggedOut,
+            AuthStatus::Locked { .. } => Self::Locked,
+            AuthStatus::Unlocked { .. } => Self::Unlocked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpSnapshot {
+    pub mcp_enabled: bool,
+    pub vault_state: VaultState,
+    pub agent_paused: bool,
+    pub agent_status: AgentServerStatus,
+    pub keys: Vec<SshKeyInfo>,
 }

@@ -5,12 +5,28 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::core::models::SshKeyInfo;
 
-/// Resolved Bitwarden Identity & API base URLs from a user-provided server URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitwardenEndpoints {
     pub server_url: String,
     pub identity_url: String,
     pub api_url: String,
+}
+
+fn is_loopback_authority(authority: &str) -> bool {
+    let lower = authority.to_ascii_lowercase();
+    if lower == "localhost" || lower == "127.0.0.1" || lower == "[::1]" {
+        return true;
+    }
+    if let Some(port) = lower.strip_prefix("localhost:") {
+        return !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some(port) = lower.strip_prefix("127.0.0.1:") {
+        return !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some(port) = lower.strip_prefix("[::1]:") {
+        return !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    }
+    false
 }
 
 impl BitwardenEndpoints {
@@ -19,14 +35,35 @@ impl BitwardenEndpoints {
         if trimmed.is_empty() {
             return Err("Server URL cannot be empty".to_string());
         }
+        if trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '@'))
+        {
+            return Err("Server URL contains invalid characters".to_string());
+        }
 
-        let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
+        let lower_raw = trimmed.to_ascii_lowercase();
+        let (is_http, without_scheme) = if lower_raw.starts_with("http://") {
+            (true, &trimmed[7..])
+        } else if lower_raw.starts_with("https://") {
+            (false, &trimmed[8..])
         } else {
-            format!("https://{trimmed}")
+            (false, trimmed)
         };
 
+        let authority = without_scheme.split('/').next().unwrap_or("");
+        if authority.is_empty() {
+            return Err("Server URL must include a valid host".to_string());
+        }
+
+        if is_http && !is_loopback_authority(authority) {
+            return Err("HTTPS is required for non-local Bitwarden servers".to_string());
+        }
+
+        let scheme = if is_http { "http" } else { "https" };
+        let normalized = format!("{scheme}://{without_scheme}");
         let lower = normalized.to_ascii_lowercase();
+
         if lower == "https://vault.bitwarden.com" || lower == "https://bitwarden.com" {
             return Ok(Self {
                 server_url: "https://vault.bitwarden.com".to_string(),
@@ -42,7 +79,6 @@ impl BitwardenEndpoints {
             });
         }
 
-        // Self-hosted Bitwarden / Vaultwarden standard layout
         Ok(Self {
             server_url: normalized.clone(),
             identity_url: format!("{normalized}/identity"),
@@ -51,8 +87,6 @@ impl BitwardenEndpoints {
     }
 }
 
-/// Decrypted SSH key kept strictly inside the resident daemon's memory.
-/// Private key material is zeroized automatically when dropped (on Lock / Logout / Quit).
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct DecryptedSshKey {
     #[zeroize(skip)]
@@ -79,5 +113,16 @@ mod tests {
         let sh = BitwardenEndpoints::from_server_url("https://bw.mycorp.internal/").unwrap();
         assert_eq!(sh.identity_url, "https://bw.mycorp.internal/identity");
         assert_eq!(sh.api_url, "https://bw.mycorp.internal/api");
+    }
+
+    #[test]
+    fn rejects_remote_http_and_url_injection_allows_loopback_http() {
+        assert!(BitwardenEndpoints::from_server_url("http://localhost:8080").is_ok());
+        assert!(BitwardenEndpoints::from_server_url("http://127.0.0.1:8080").is_ok());
+        assert!(BitwardenEndpoints::from_server_url("http://[::1]:8080").is_ok());
+        assert!(BitwardenEndpoints::from_server_url("http://vault.example.com").is_err());
+        assert!(BitwardenEndpoints::from_server_url("https://user@vault.bitwarden.com").is_err());
+        assert!(BitwardenEndpoints::from_server_url("https://vault.bitwarden.com?x=1").is_err());
+        assert!(BitwardenEndpoints::from_server_url("https://vault.bitwarden.com#frag").is_err());
     }
 }

@@ -15,9 +15,11 @@ use crate::bitwarden::crypto::{
 };
 use crate::bitwarden::{BitwardenEndpoints, DecryptedSshKey};
 use crate::core::models::{SshKeyInfo, TwoFactorChallenge, TwoFactorProvider};
+use crate::transport::sanitize_display_text;
 
 const CLIENT_NAME: &str = "desktop";
 const CLIENT_VERSION: &str = "2025.2.0";
+const MAX_HTTP_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TwoFactorSubmission {
@@ -35,8 +37,6 @@ pub enum RefreshCredential {
     },
 }
 
-/// Persistent authenticated session kept in daemon RAM (even while locked, tokens remain so
-/// unlock only requires re-deriving the local symmetric key from Master Password).
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct BitwardenSession {
     #[zeroize(skip)]
@@ -82,16 +82,48 @@ impl BitwardenClient {
     fn device_type_str() -> &'static str {
         #[cfg(target_os = "macos")]
         {
-            "2" // macOS Desktop
+            "2"
         }
         #[cfg(target_os = "windows")]
         {
-            "3" // Windows Desktop
+            "3"
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            "4" // Linux Desktop
+            "4"
         }
+    }
+
+    fn apply_common_headers<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        req.header("Bitwarden-Client-Name", CLIENT_NAME)
+            .header("Bitwarden-Client-Version", CLIENT_VERSION)
+            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
+    }
+
+    fn read_body_bounded(
+        resp: &mut ureq::http::Response<ureq::Body>,
+        context: &str,
+    ) -> Result<(u16, Zeroizing<String>), String> {
+        let status = resp.status().as_u16();
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_HTTP_BODY_BYTES)
+            .read_to_string()
+            .map_err(|e| format!("{context}: {e}"))?;
+        Ok((status, Zeroizing::new(body)))
+    }
+
+    fn derive_stretched_key(
+        password: &str,
+        email: &str,
+        kdf: &KdfParams,
+    ) -> Result<(SymmetricKey, Zeroizing<String>), String> {
+        let mut master_key = derive_master_key(password, email, kdf)?;
+        let pw_hash = Zeroizing::new(derive_master_password_hash(&master_key, password));
+        let stretched = stretch_master_key(&master_key)?;
+        master_key.zeroize();
+        Ok((stretched, pw_hash))
     }
 
     pub fn prelogin(
@@ -103,19 +135,12 @@ impl BitwardenClient {
         let payload = serde_json::json!({ "email": email.trim() });
 
         let mut resp = self
-            .agent
-            .post(&url)
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
+            .apply_common_headers(self.agent.post(&url))
             .send_json(&payload)
             .map_err(|e| format!("Prelogin request failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed reading prelogin response: {e}"))?;
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading prelogin response")?;
 
         if status != 200 {
             return Err(extract_api_error(&body, status, "Prelogin failed"));
@@ -150,57 +175,50 @@ impl BitwardenClient {
         }
 
         let kdf = self.prelogin(&endpoints, &email_clean)?;
-        let mut master_key = derive_master_key(password, &email_clean, &kdf)?;
-        let pw_hash = derive_master_password_hash(&master_key, password);
-        let stretched = stretch_master_key(&master_key)?;
-        master_key.zeroize();
+        let (stretched, pw_hash) = Self::derive_stretched_key(password, &email_clean, &kdf)?;
 
         let token_url = format!("{}/connect/token", endpoints.identity_url);
         let auth_email_b64 = B64URL.encode(email_clean.to_lowercase().as_bytes());
 
-        let mut form: Vec<(&str, String)> = vec![
-            ("grant_type", "password".to_string()),
-            ("username", email_clean.clone()),
+        let mut form: Vec<(&str, Zeroizing<String>)> = vec![
+            ("grant_type", Zeroizing::new("password".to_string())),
+            ("username", Zeroizing::new(email_clean.clone())),
             ("password", pw_hash),
-            ("scope", "api offline_access".to_string()),
-            ("client_id", "desktop".to_string()),
-            ("deviceType", Self::device_type_str().to_string()),
-            ("deviceIdentifier", device_id.to_string()),
-            ("deviceName", "bw-ssh-agent".to_string()),
+            ("scope", Zeroizing::new("api offline_access".to_string())),
+            ("client_id", Zeroizing::new("desktop".to_string())),
+            (
+                "deviceType",
+                Zeroizing::new(Self::device_type_str().to_string()),
+            ),
+            ("deviceIdentifier", Zeroizing::new(device_id.to_string())),
+            ("deviceName", Zeroizing::new("bw-ssh-agent".to_string())),
         ];
 
         if let Some(tf) = two_factor {
-            form.push(("twoFactorToken", tf.token.trim().to_string()));
-            form.push(("twoFactorProvider", tf.provider.to_string()));
+            form.push(("twoFactorToken", Zeroizing::new(tf.token.trim().to_string())));
+            form.push(("twoFactorProvider", Zeroizing::new(tf.provider.to_string())));
             form.push((
                 "twoFactorRemember",
-                if tf.remember { "1" } else { "0" }.to_string(),
+                Zeroizing::new(if tf.remember { "1" } else { "0" }.to_string()),
             ));
         }
 
         if let Some(otp) = new_device_otp
             && !otp.trim().is_empty()
         {
-            form.push(("newDeviceOtp", otp.trim().to_string()));
+            form.push(("newDeviceOtp", Zeroizing::new(otp.trim().to_string())));
         }
 
         let form_refs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
         let mut resp = self
-            .agent
-            .post(&token_url)
+            .apply_common_headers(self.agent.post(&token_url))
             .header("Auth-Email", &auth_email_b64)
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
             .send_form(form_refs)
             .map_err(|e| format!("Token request failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed reading token response: {e}"))?;
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading token response")?;
 
         if status == 400
             && let Some(outcome) = parse_token_400_challenge(&body)
@@ -245,7 +263,6 @@ impl BitwardenClient {
         })
     }
 
-    /// Explicitly requests Bitwarden to send an Email 2FA login verification code.
     pub fn send_two_factor_email(
         &self,
         server_url: &str,
@@ -260,28 +277,23 @@ impl BitwardenClient {
         }
 
         let kdf = self.prelogin(&endpoints, &email_clean)?;
-        let mut master_key = derive_master_key(password, &email_clean, &kdf)?;
-        let pw_hash = derive_master_password_hash(&master_key, password);
-        master_key.zeroize();
+        let (_, pw_hash) = Self::derive_stretched_key(password, &email_clean, &kdf)?;
 
         let url = format!("{}/two-factor/send-email-login", endpoints.api_url);
         let payload = serde_json::json!({
             "email": email_clean,
-            "masterPasswordHash": pw_hash,
+            "masterPasswordHash": pw_hash.as_str(),
             "deviceIdentifier": device_id,
         });
 
         let mut resp = self
-            .agent
-            .post(&url)
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
+            .apply_common_headers(self.agent.post(&url))
             .send_json(&payload)
             .map_err(|e| format!("Send verification email request failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading send-email response")
+                .unwrap_or_else(|_| (resp.status().as_u16(), Zeroizing::new(String::new())));
         if !(200..300).contains(&status) {
             return Err(extract_api_error(&body, status, "Failed to send email code"));
         }
@@ -318,19 +330,12 @@ impl BitwardenClient {
         ];
 
         let mut resp = self
-            .agent
-            .post(&token_url)
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
+            .apply_common_headers(self.agent.post(&token_url))
             .send_form(form)
             .map_err(|e| format!("API key token request failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed reading API key token response: {e}"))?;
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading API key token response")?;
 
         if status != 200 {
             return Err(extract_api_error(&body, status, "API key login failed"));
@@ -339,7 +344,6 @@ impl BitwardenClient {
         let token: TokenSuccessResp = serde_json::from_str(&body)
             .map_err(|e| format!("Failed parsing API key token JSON: {e}"))?;
 
-        // Fetch /sync once to retrieve email (and profile.key if not in token response)
         let sync_raw = self.fetch_sync_raw(&endpoints, &token.access_token)?;
         let email = sync_raw
             .profile
@@ -358,10 +362,7 @@ impl BitwardenClient {
             _ => self.prelogin(&endpoints, &email)?,
         };
 
-        let mut master_key = derive_master_key(master_password, &email, &kdf)?;
-        let stretched = stretch_master_key(&master_key)?;
-        master_key.zeroize();
-
+        let (stretched, _) = Self::derive_stretched_key(master_password, &email, &kdf)?;
         let user_key = decrypt_symmetric_key(&encrypted_user_key, &stretched)?;
         let expires_at = Utc::now() + ChronoDuration::seconds(token.expires_in.unwrap_or(3600) as i64);
 
@@ -387,9 +388,7 @@ impl BitwardenClient {
         session: &BitwardenSession,
         password: &str,
     ) -> Result<SymmetricKey, String> {
-        let mut master_key = derive_master_key(password, &session.email, &session.kdf)?;
-        let stretched = stretch_master_key(&master_key)?;
-        master_key.zeroize();
+        let (stretched, _) = Self::derive_stretched_key(password, &session.email, &session.kdf)?;
         decrypt_symmetric_key(&session.encrypted_user_key, &stretched)
     }
 
@@ -403,47 +402,49 @@ impl BitwardenClient {
     pub fn refresh_access_token(&self, session: &mut BitwardenSession) -> Result<(), String> {
         let token_url = format!("{}/connect/token", session.endpoints.identity_url);
 
-        let form: Vec<(&str, String)> = match &session.refresh_credential {
+        let form: Vec<(&str, Zeroizing<String>)> = match &session.refresh_credential {
             RefreshCredential::RefreshToken(rt) => {
                 if rt.is_empty() {
                     return Err("Session expired and no refresh token available; please sign in again".to_string());
                 }
                 vec![
-                    ("grant_type", "refresh_token".to_string()),
-                    ("client_id", "desktop".to_string()),
-                    ("refresh_token", rt.as_str().to_string()),
+                    ("grant_type", Zeroizing::new("refresh_token".to_string())),
+                    ("client_id", Zeroizing::new("desktop".to_string())),
+                    ("refresh_token", Zeroizing::new(rt.as_str().to_string())),
                 ]
             }
             RefreshCredential::ApiKey {
                 client_id,
                 client_secret,
             } => vec![
-                ("grant_type", "client_credentials".to_string()),
-                ("scope", "api".to_string()),
-                ("client_id", client_id.as_str().to_string()),
-                ("client_secret", client_secret.as_str().to_string()),
-                ("deviceType", Self::device_type_str().to_string()),
-                ("deviceIdentifier", session.device_id.clone()),
-                ("deviceName", "bw-ssh-agent".to_string()),
+                ("grant_type", Zeroizing::new("client_credentials".to_string())),
+                ("scope", Zeroizing::new("api".to_string())),
+                ("client_id", Zeroizing::new(client_id.as_str().to_string())),
+                (
+                    "client_secret",
+                    Zeroizing::new(client_secret.as_str().to_string()),
+                ),
+                (
+                    "deviceType",
+                    Zeroizing::new(Self::device_type_str().to_string()),
+                ),
+                (
+                    "deviceIdentifier",
+                    Zeroizing::new(session.device_id.clone()),
+                ),
+                ("deviceName", Zeroizing::new("bw-ssh-agent".to_string())),
             ],
         };
 
         let form_refs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
         let mut resp = self
-            .agent
-            .post(&token_url)
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
+            .apply_common_headers(self.agent.post(&token_url))
             .send_form(form_refs)
             .map_err(|e| format!("Token refresh failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed reading token refresh response: {e}"))?;
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading token refresh response")?;
 
         if status != 200 {
             return Err(extract_api_error(&body, status, "Token refresh failed"));
@@ -481,7 +482,6 @@ impl BitwardenClient {
             Err(e) => return Err(e),
         };
 
-        // Decrypt organization symmetric keys if user has an RSA private key
         let mut org_keys: HashMap<String, SymmetricKey> = HashMap::new();
         if let Some(enc_priv_key) = &sync.profile.private_key
             && let Ok(mut pkcs8_der) = decrypt_cipher_string(enc_priv_key, user_key)
@@ -501,7 +501,6 @@ impl BitwardenClient {
 
         let mut results = Vec::new();
         for cipher in &sync.ciphers {
-            // Cipher type 5 == SSH Key; skip deleted/trashed items
             if cipher.cipher_type != 5 || cipher.deleted_date.is_some() {
                 continue;
             }
@@ -517,7 +516,6 @@ impl BitwardenClient {
                 None => user_key,
             };
 
-            // Modern Bitwarden items may carry a per-cipher encryption key
             let item_key_owned = match &cipher.key {
                 Some(enc_item_key) => match decrypt_symmetric_key(enc_item_key, base_key) {
                     Ok(k) => Some(k),
@@ -531,6 +529,8 @@ impl BitwardenClient {
                 .name
                 .as_deref()
                 .and_then(|s| decrypt_cipher_string_utf8(s, active_key).ok())
+                .map(|s| sanitize_display_text(&s, 128))
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Unnamed SSH Key".to_string());
 
             let Some(enc_priv) = ssh_obj.private_key.as_deref() else {
@@ -553,23 +553,10 @@ impl BitwardenClient {
                 Err(_) => continue,
             };
 
-            let public_key_str = ssh_obj
-                .public_key
-                .as_deref()
-                .and_then(|s| decrypt_cipher_string_utf8(s, active_key).ok())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    public_key
-                        .to_openssh()
-                        .unwrap_or_else(|_| key_type.clone())
-                });
-
-            let fingerprint = ssh_obj
-                .key_fingerprint
-                .as_deref()
-                .and_then(|s| decrypt_cipher_string_utf8(s, active_key).ok())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| public_key.fingerprint(HashAlg::Sha256).to_string());
+            let public_key_str = public_key
+                .to_openssh()
+                .unwrap_or_else(|_| key_type.clone());
+            let fingerprint = public_key.fingerprint(HashAlg::Sha256).to_string();
 
             let updated_at = cipher
                 .revision_date
@@ -602,20 +589,13 @@ impl BitwardenClient {
     ) -> Result<SyncResp, String> {
         let url = format!("{}/sync?excludeDomains=true", endpoints.api_url);
         let mut resp = self
-            .agent
-            .get(&url)
+            .apply_common_headers(self.agent.get(&url))
             .header("Authorization", &format!("Bearer {access_token}"))
-            .header("Bitwarden-Client-Name", CLIENT_NAME)
-            .header("Bitwarden-Client-Version", CLIENT_VERSION)
-            .header("User-Agent", "Bitwarden-SSH-Agent-RS/0.1")
             .call()
             .map_err(|e| format!("Vault sync request failed: {e}"))?;
 
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("Failed reading sync response: {e}"))?;
+        let (status, body) =
+            Self::read_body_bounded(&mut resp, "Failed reading sync response")?;
 
         if status != 200 {
             return Err(extract_api_error(&body, status, "Vault sync failed"));
@@ -644,7 +624,6 @@ fn parse_token_400_challenge(body: &str) -> Option<PasswordLoginOutcome> {
         .unwrap_or("");
     let err_lower = err_desc.to_ascii_lowercase();
 
-    // Bitwarden New Device Login Protection (email OTP sent automatically)
     if err_lower.contains("new device verification")
         || err_lower.contains("newdevice")
         || val.get("NewDeviceOtpRequired").and_then(|v| v.as_bool()) == Some(true)
@@ -658,7 +637,6 @@ fn parse_token_400_challenge(body: &str) -> Option<PasswordLoginOutcome> {
         });
     }
 
-    // Standard Bitwarden 2FA (TwoFactorProviders can be strings OR integers)
     let mut providers: Vec<TwoFactorProvider> = Vec::new();
     if let Some(arr) = val.get("TwoFactorProviders").and_then(|v| v.as_array()) {
         for item in arr {
@@ -787,43 +765,309 @@ struct SyncCipher {
 #[serde(rename_all = "camelCase")]
 struct SyncSshKey {
     private_key: Option<String>,
-    public_key: Option<String>,
-    key_fingerprint: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    use std::thread;
+
+    use aes::Aes256;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use cbc::cipher::block_padding::Pkcs7;
+    use cbc::cipher::{BlockEncryptMut, KeyIvInit};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    use ssh_key::private::{Ed25519Keypair, KeypairData};
+
     use super::*;
+
+    type Aes256CbcEnc = cbc::Encryptor<Aes256>;
+    type HmacSha256 = Hmac<Sha256>;
+
+    fn encrypt_type2(plaintext: &[u8], key: &SymmetricKey, iv: [u8; 16]) -> String {
+        let mut buf = vec![0u8; plaintext.len() + 16];
+        buf[..plaintext.len()].copy_from_slice(plaintext);
+        let ct = Aes256CbcEnc::new_from_slices(&key.enc_key, &iv)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
+            .unwrap();
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&key.mac_key).unwrap();
+        mac.update(&iv);
+        mac.update(ct);
+        let tag = mac.finalize().into_bytes();
+        format!("2.{}|{}|{}", B64.encode(iv), B64.encode(ct), B64.encode(tag))
+    }
+
+    fn spawn_mock_http_server(
+        responses: Vec<(u16, String)>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let mut paths = Vec::new();
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first_line = String::new();
+                let _ = reader.read_line(&mut first_line);
+                paths.push(first_line.trim().to_string());
+
+                let mut content_len = 0usize;
+                let mut header_line = String::new();
+                loop {
+                    header_line.clear();
+                    if reader.read_line(&mut header_line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = header_line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                }
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    _ => "Error",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+            paths
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
 
     #[test]
     fn parses_new_device_verification_400_response() {
         let body = r#"{"error":"invalid_grant","error_description":"new device verification required"}"#;
-        let outcome = parse_token_400_challenge(body);
+        let out = parse_token_400_challenge(body).unwrap();
         assert!(matches!(
-            outcome,
-            Some(PasswordLoginOutcome::NewDeviceVerificationRequired { .. })
+            out,
+            PasswordLoginOutcome::NewDeviceVerificationRequired { .. }
         ));
     }
 
     #[test]
     fn parses_two_factor_providers_as_ints_or_strings() {
-        let body_int = r#"{"error":"invalid_grant","error_description":"Two factor required.","TwoFactorProviders":[1,0]}"#;
-        match parse_token_400_challenge(body_int) {
-            Some(PasswordLoginOutcome::TwoFactorRequired(ch)) => {
+        let body = r#"{"TwoFactorProviders":[0,"1"],"error_description":"Two factor required."}"#;
+        let out = parse_token_400_challenge(body).unwrap();
+        match out {
+            PasswordLoginOutcome::TwoFactorRequired(c) => {
                 assert_eq!(
-                    ch.providers,
-                    vec![TwoFactorProvider::Email, TwoFactorProvider::Authenticator]
+                    c.providers,
+                    vec![TwoFactorProvider::Authenticator, TwoFactorProvider::Email]
                 );
             }
-            _ => panic!("Expected TwoFactorRequired"),
+            _ => panic!("expected TwoFactorRequired"),
+        }
+    }
+
+    #[test]
+    fn extract_api_error_and_challenge_edge_cases() {
+        let em = r#"{"ErrorModel":{"Message":"Invalid master password"}}"#;
+        assert_eq!(
+            extract_api_error(em, 400, "Auth"),
+            "Auth (HTTP 400): Invalid master password"
+        );
+        let desc = r#"{"error_description":"invalid_grant"}"#;
+        assert_eq!(
+            extract_api_error(desc, 401, "Token"),
+            "Token (HTTP 401): invalid_grant"
+        );
+        let msg = r#"{"message":"rate limited"}"#;
+        assert_eq!(
+            extract_api_error(msg, 429, "Sync"),
+            "Sync (HTTP 429): rate limited"
+        );
+        assert_eq!(
+            extract_api_error("plain text error", 502, "Gateway"),
+            "Gateway (HTTP 502)"
+        );
+
+        let tf2 = r#"{"TwoFactorProviders2":{"0":null,"3":{}}}"#;
+        match parse_token_400_challenge(tf2).unwrap() {
+            PasswordLoginOutcome::TwoFactorRequired(c) => {
+                assert!(c.providers.contains(&TwoFactorProvider::Authenticator));
+                assert!(c.providers.contains(&TwoFactorProvider::YubiKey));
+            }
+            _ => panic!("expected TwoFactorRequired"),
         }
 
-        let body_str = r#"{"TwoFactorProviders":["1"],"TwoFactorProviders2":{"1":{"Email":"a***@example.com"}}}"#;
-        match parse_token_400_challenge(body_str) {
-            Some(PasswordLoginOutcome::TwoFactorRequired(ch)) => {
-                assert_eq!(ch.providers, vec![TwoFactorProvider::Email]);
-            }
-            _ => panic!("Expected TwoFactorRequired"),
-        }
+        let nd_flag = r#"{"NewDeviceOtpRequired":true}"#;
+        assert!(matches!(
+            parse_token_400_challenge(nd_flag).unwrap(),
+            PasswordLoginOutcome::NewDeviceVerificationRequired { .. }
+        ));
+        assert!(parse_token_400_challenge(r#"{"error":"invalid_client"}"#).is_none());
+    }
+
+    #[test]
+    fn prelogin_and_password_login_and_unlock_local_end_to_end() {
+        let client = BitwardenClient::new();
+        assert!(
+            client
+                .login_with_password("http://localhost:8080", "not-an-email", "pw", "dev1", None, None)
+                .is_err()
+        );
+        assert!(
+            client
+                .login_with_password("http://localhost:8080", "alice@example.com", "", "dev1", None, None)
+                .is_err()
+        );
+
+        let kdf = KdfParams::Pbkdf2 { iterations: 5_000 };
+        let (stretched, _) =
+            BitwardenClient::derive_stretched_key("correct-pw", "alice@example.com", &kdf)
+                .unwrap();
+        let raw_user_key = [0xABu8; 64];
+        let enc_user_key = encrypt_type2(&raw_user_key, &stretched, [1u8; 16]);
+
+        let prelogin_body = serde_json::json!({
+            "kdf": 0,
+            "kdfIterations": 5000
+        })
+        .to_string();
+        let token_body = serde_json::json!({
+            "access_token": "tok-initial",
+            "expires_in": 3600,
+            "refresh_token": "rt-initial",
+            "Key": enc_user_key,
+            "Kdf": 0,
+            "KdfIterations": 5000
+        })
+        .to_string();
+
+        let (base_url, server_join) =
+            spawn_mock_http_server(vec![(200, prelogin_body), (200, token_body)]);
+
+        let outcome = client
+            .login_with_password(&base_url, "alice@example.com", "correct-pw", "dev1", None, None)
+            .unwrap();
+
+        let (session, user_key) = match outcome {
+            PasswordLoginOutcome::Authenticated { session, user_key } => (session, user_key),
+            _ => panic!("expected Authenticated"),
+        };
+        assert_eq!(session.email, "alice@example.com");
+        assert_eq!(session.access_token.as_str(), "tok-initial");
+        assert_eq!(user_key.enc_key, [0xABu8; 32]);
+
+        let unlocked = client.unlock_local(&session, "correct-pw").unwrap();
+        assert_eq!(unlocked.enc_key, user_key.enc_key);
+        assert!(client.unlock_local(&session, "wrong-pw").is_err());
+
+        let paths = server_join.join().unwrap();
+        assert!(paths[0].starts_with("POST /identity/accounts/prelogin"));
+        assert!(paths[1].starts_with("POST /identity/connect/token"));
+    }
+
+    #[test]
+    fn sync_ssh_keys_decrypts_personal_and_item_key_and_refreshes_on_401() {
+        let user_key = SymmetricKey::from_64_bytes(&[0x33u8; 64]).unwrap();
+        let item_key_bytes = [0x77u8; 64];
+        let item_key = SymmetricKey::from_64_bytes(&item_key_bytes).unwrap();
+        let enc_item_key = encrypt_type2(&item_key_bytes, &user_key, [2u8; 16]);
+
+        let kp = Ed25519Keypair::from_seed(&[19u8; 32]);
+        let pk = PrivateKey::new(KeypairData::Ed25519(kp), "test-ssh").unwrap();
+        let pem = pk.to_openssh(ssh_key::LineEnding::LF).unwrap();
+        let expected_fp = pk.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let expected_pub = pk.public_key().to_openssh().unwrap();
+
+        let enc_name = encrypt_type2("prod-\u{202E}bastion\n".as_bytes(), &item_key, [3u8; 16]);
+        let enc_priv = encrypt_type2(pem.as_bytes(), &item_key, [4u8; 16]);
+
+        let sync_body = serde_json::json!({
+            "profile": {
+                "email": "alice@example.com",
+                "organizations": []
+            },
+            "ciphers": [
+                {
+                    "id": "cipher-ssh-1",
+                    "type": 5,
+                    "key": enc_item_key,
+                    "name": enc_name,
+                    "sshKey": {
+                        "privateKey": enc_priv
+                    },
+                    "revisionDate": "2026-01-01T00:00:00Z"
+                },
+                {
+                    "id": "cipher-ssh-trashed",
+                    "type": 5,
+                    "name": encrypt_type2(b"trashed", &user_key, [5u8; 16]),
+                    "sshKey": {
+                        "privateKey": encrypt_type2(pem.as_bytes(), &user_key, [6u8; 16])
+                    },
+                    "deletedDate": "2026-01-02T00:00:00Z"
+                },
+                {
+                    "id": "cipher-login",
+                    "type": 1,
+                    "name": encrypt_type2(b"web-login", &user_key, [7u8; 16])
+                }
+            ]
+        })
+        .to_string();
+
+        let refresh_body = serde_json::json!({
+            "access_token": "tok-refreshed",
+            "expires_in": 3600,
+            "refresh_token": "rt-refreshed"
+        })
+        .to_string();
+
+        let (base_url, server_join) = spawn_mock_http_server(vec![
+            (401, r#"{"message":"expired"}"#.to_string()),
+            (200, refresh_body),
+            (200, sync_body),
+        ]);
+
+        let endpoints = BitwardenEndpoints::from_server_url(&base_url).unwrap();
+        let mut session = BitwardenSession {
+            endpoints,
+            email: "alice@example.com".to_string(),
+            kdf: KdfParams::Pbkdf2 { iterations: 5_000 },
+            encrypted_user_key: String::new(),
+            device_id: "dev1".to_string(),
+            access_token: Zeroizing::new("tok-expired".to_string()),
+            token_expires_at: Utc::now() + ChronoDuration::hours(1),
+            refresh_credential: RefreshCredential::RefreshToken(Zeroizing::new(
+                "rt-old".to_string(),
+            )),
+        };
+
+        let client = BitwardenClient::new();
+        let keys = client.sync_ssh_keys(&mut session, &user_key).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].info.id, "cipher-ssh-1");
+        assert_eq!(keys[0].info.name, "prod-bastion");
+        assert_eq!(keys[0].info.fingerprint, expected_fp);
+        assert_eq!(keys[0].info.public_key, expected_pub);
+        assert_eq!(session.access_token.as_str(), "tok-refreshed");
+
+        let paths = server_join.join().unwrap();
+        assert!(paths[0].starts_with("GET /api/sync"));
+        assert!(paths[1].starts_with("POST /identity/connect/token"));
+        assert!(paths[2].starts_with("GET /api/sync"));
     }
 }

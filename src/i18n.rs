@@ -158,4 +158,65 @@ mod tests {
         assert_eq!(Text::new(LanguagePreference::ZhCn).t("中文", "English"), "中文");
         assert_eq!(Text::new(LanguagePreference::EnUs).t("中文", "English"), "English");
     }
+
+    #[test]
+    fn all_label_mappings_return_non_empty_strings_for_zh_and_en() {
+        for pref in [LanguagePreference::ZhCn, LanguagePreference::EnUs] {
+            let t = Text::new(pref);
+            assert!(!t.app_title().is_empty());
+            for mode in [
+                ApprovalMode::AlwaysAsk,
+                ApprovalMode::AskOncePerSession,
+                ApprovalMode::AutoApprove,
+                ApprovalMode::DenyAll,
+            ] {
+                assert!(!t.approval_mode_label(mode).is_empty());
+                assert!(!t.approval_mode_desc(mode).is_empty());
+            }
+            for target in [
+                RuleTarget::KeyFingerprint,
+                RuleTarget::ProcessName,
+                RuleTarget::HostPattern,
+            ] {
+                assert!(!t.rule_target_label(target).is_empty());
+            }
+            for outcome in [
+                DecisionOutcome::ApprovedOnce,
+                DecisionOutcome::ApprovedSession,
+                DecisionOutcome::ApprovedSessionCache,
+                DecisionOutcome::ApprovedWhitelist,
+                DecisionOutcome::ApprovedAuto,
+                DecisionOutcome::DeniedUser,
+                DecisionOutcome::DeniedBlacklist,
+                DecisionOutcome::DeniedPolicy,
+                DecisionOutcome::DeniedLockedOrPaused,
+                DecisionOutcome::TimedOut,
+            ] {
+                assert!(!t.outcome_label(outcome).is_empty());
+            }
+            for lp in [
+                LanguagePreference::System,
+                LanguagePreference::ZhCn,
+                LanguagePreference::EnUs,
+            ] {
+                assert!(!t.language_pref_label(lp).is_empty());
+            }
+            for tp in [
+                ThemePreference::System,
+                ThemePreference::Light,
+                ThemePreference::Dark,
+            ] {
+                assert!(!t.theme_pref_label(tp).is_empty());
+            }
+            for p in [
+                TwoFactorProvider::Authenticator,
+                TwoFactorProvider::Email,
+                TwoFactorProvider::Duo,
+                TwoFactorProvider::YubiKey,
+                TwoFactorProvider::Other(7),
+            ] {
+                assert!(!t.two_factor_provider_label(p).is_empty());
+            }
+        }
+    }
 }

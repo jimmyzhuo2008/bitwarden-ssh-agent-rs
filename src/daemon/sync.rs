@@ -54,8 +54,6 @@ impl Default for SyncSignal {
     }
 }
 
-/// Ultra-lightweight background sync scheduler using only `std::thread` + `Condvar`.
-/// Consumes 0% CPU while sleeping between sync intervals.
 pub fn spawn_sync_scheduler(
     core: Arc<DaemonCore>,
     signal: Arc<SyncSignal>,
@@ -79,7 +77,6 @@ pub fn spawn_sync_scheduler(
                         guard.manual_trigger = false;
                         true
                     } else if interval_secs == 0 {
-                        // Manual-only mode: sleep until explicitly signaled
                         let res = signal.cvar.wait(guard);
                         match res {
                             Ok(mut g) => {

@@ -128,7 +128,7 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         let endpoint = crate::transport::private_runtime_dir()
             .unwrap()
-            .join(format!("ipc-test-{id}.sock"))
+            .join(format!("i-{}.sock", &id[..8]))
             .display()
             .to_string();
 
@@ -169,8 +169,8 @@ mod tests {
             let mut raw = connect_local_endpoint(&endpoint).unwrap();
             let mut big = "a".repeat(MAX_IPC_LINE_BYTES + 16);
             big.push('\n');
-            raw.write_all(big.as_bytes()).unwrap();
-            raw.flush().unwrap();
+            let _ = raw.write_all(big.as_bytes());
+            let _ = raw.flush();
             let mut line = String::new();
             let mut reader = BufReader::new(raw);
             read_bounded_line(&mut reader, &mut line, MAX_IPC_LINE_BYTES).unwrap();

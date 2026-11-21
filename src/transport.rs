@@ -514,7 +514,7 @@ fn verify_and_query_unix_peer(stream: &std::os::unix::net::UnixStream) -> Option
         } else {
             "ssh-client".to_string()
         };
-        return Some(PeerInfo { pid, process_name });
+        Some(PeerInfo { pid, process_name })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -647,7 +647,7 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         let endpoint = private_runtime_dir()
             .unwrap()
-            .join(format!("test-{id}.sock"))
+            .join(format!("t-{}.sock", &id[..8]))
             .display()
             .to_string();
 

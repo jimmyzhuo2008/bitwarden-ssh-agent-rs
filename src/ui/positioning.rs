@@ -1,6 +1,7 @@
 use egui::{Pos2, Vec2};
 
 const MARGIN_X: f32 = 16.0;
+#[cfg(target_os = "windows")]
 const MARGIN_Y: f32 = 16.0;
 
 pub fn initial_bottom_right_position(window_size: Vec2) -> Option<Pos2> {

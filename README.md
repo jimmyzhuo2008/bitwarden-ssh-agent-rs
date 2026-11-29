@@ -7,31 +7,48 @@
 - **零知识本地解密**：支持 PBKDF2-SHA256 与 Argon2id 主密钥派生，本地完成 HKDF 密钥扩展、AES-256-CBC + HMAC-SHA256（type-2）及组织密钥 RSA-OAEP 解密。
 - **完整登录方式**：支持主密码登录（含 TOTP / 邮箱两步验证及新设备邮箱 OTP 验证）与 Personal API Key 登录（适用于开启 Passkey / WebAuthn / SSO 的账号）。
 - **无头后台守护进程 + 按需 UI**：常驻进程仅运行系统托盘、本地 IPC 与 SSH Agent 监听，主控制面板与签名确认弹窗按需启动独立子进程渲染，关闭窗口即释放 GPU/UI 内存。
+- **响应式双语界面**：内置简体中文与 English 界面切换，支持浅色 / 深色与跟随系统主题，采用窄窗口自适应布局与一键复制公钥、内联编辑路由规则、路由匹配测试等交互工具。
 - **目标主机密钥路由**：自动探测发起请求的 `ssh` / `scp` / `sftp` 进程的活跃 TCP 目标 IP/端口与命令行主机名，按规则返回唯一匹配的密钥，无需修改 `~/.ssh/config` 即可避免多台服务器之间的密钥轮询。
 - **精细化审批与访问控制**：支持「每次询问」「本次会话记住」「自动批准」「默认拒绝」四种审批模式，以及基于密钥指纹/名称、客户端进程名、目标主机的通配符黑白名单与签名审计日志。
 - **只读 MCP 服务（AI Agent 集成）**：通过 `stdio` 提供 Model Context Protocol 服务，允许 AI Agent 查询代理状态、列出可用 SSH 公钥，私钥永不暴露，签名仍受本地审批策略控制。
 
 ## 安全设计
 
-1. **零知识与内存清零**：所有主密钥、对称密钥、API 凭据、访问令牌、密码输入缓冲区与明文私钥均使用 `zeroize` 托管；锁定保险库、登出、退出或 UI 窗口关闭时自动清零敏感内存。
+1. **零知识与内存清零**：所有主密钥、对称密钥、API 凭据、访问令牌、2FA/OTP 缓冲、密码输入以及解密出的 PKCS#8 DER / 明文私钥均使用 `zeroize` / `Zeroizing` 托管；锁定保险库、登出、退出或 UI 窗口关闭时自动清零敏感内存。
 2. **强制认证加密**：仅接受带 HMAC-SHA256 校验的 type-2 对称密文与无未校验附加段的 RSA-OAEP 密文，并使用恒定时间比较校验 MAC；对 KDF 迭代次数与内存参数设置安全上限，防止恶意服务端参数导致拒绝服务。
-3. **传输安全校验**：非本地环回地址（`localhost` / `127.0.0.1` / `[::1]`）强制要求 HTTPS，禁止 URL 中的用户信息、查询参数与片段注入。
-4. **本地端点隔离**：
+3. **HTTP 与传输安全校验**：非本地环回地址（`localhost` / `127.0.0.1` / `[::1]`）强制要求 HTTPS；禁用 HTTP 自动重定向（`max_redirects(0)`）以防止凭据或 `Bearer` 令牌泄露；禁止服务端 URL 中出现空白、控制字符、反斜杠 `\`、用户信息 `@`、查询参数 `?` 与片段 `#`；对 Token `expires_in` 有效期进行 `[30s, 30d]` 边界钳位，串行化 Vault 同步以避免并发会话竞态。
+4. **本地端点与配置隔离**：
    - **Windows**：Named Pipe 显式配置仅限当前用户 SID 访问的 DACL（`OwnerOnlySecurity`）并启用 `PIPE_REJECT_REMOTE_CLIENTS`，拒绝其他用户与远程网络访问。
-   - **macOS / Linux**：在 `0700` 私有目录中创建 `0600` 权限的 Unix Domain Socket，并通过 `SO_PEERCRED` / `getpeereid` 校验对端 UID 与当前用户一致。
-5. **只读代理与边界防护**：SSH Agent 拒绝任何添加、删除或外部锁定等变更请求；所有本地 IPC 与 MCP 行读取均设置严格的长度上限与并发连接数限制；对来自远端名称或进程信息的展示文本过滤控制字符与双向文本控制符（BiDi）。
+   - **macOS / Linux**：在 `0700` 私有目录中创建 `0600` 权限的 Unix Domain Socket，通过 `SO_PEERCRED` / `getpeereid` 校验对端 UID 与当前用户一致，并为 IPC 连接设置读写超时以防客户端阻塞。
+   - **配置原子持久化**：全平台采用「临时文件写入 + `sync_all` 落盘 + 原子重命名替换」写入 `config.json`（Unix 下强制目录 `0700` 与文件 `0600`），避免崩溃损坏配置文件。
+5. **只读代理与边界防护**：SSH Agent 拒绝任何添加、删除或外部锁定等变更请求；所有本地 IPC、HTTP 响应与 MCP 行读取均设置严格的长度上限与并发连接数限制；对来自服务端错误提示、远端名称或进程信息的展示文本过滤控制字符与双向文本控制符（BiDi）。
 6. **公钥真实性**：同步密钥时始终从本地解密后的私钥直接推导公钥与 SHA256 指纹，不信任服务端附带的明文或未校验元数据。
 
 ## 安装与编译
 
-### 方式一：下载预编译二进制
+### 方式一：下载预编译版本（GitHub Releases / GitHub Actions Artifacts）
 
-前往项目的 GitHub Releases 页面下载对应平台的压缩包并解压即可使用：
+仓库内置两条自动化构建流水线，产物均按平台与架构分类提供：
 
-- Windows：`bw-ssh-agent-windows-x86_64.zip`
-- macOS（Apple Silicon）：`bw-ssh-agent-macos-aarch64.tar.gz`
-- macOS（Intel）：`bw-ssh-agent-macos-x86_64.tar.gz`
-- Linux（x86_64）：`bw-ssh-agent-linux-x86_64.tar.gz`
+| 平台 | Rust Target | 发布包文件名 | Actions Artifact 名称 |
+| --- | --- | --- | --- |
+| Windows (x86_64) | `x86_64-pc-windows-msvc` | `bw-ssh-agent-windows-x86_64.zip` | `bw-ssh-agent-windows-x86_64` |
+| macOS (Apple Silicon) | `aarch64-apple-darwin` | `bw-ssh-agent-macos-aarch64.tar.gz` | `bw-ssh-agent-macos-aarch64` |
+| macOS (Intel) | `x86_64-apple-darwin` | `bw-ssh-agent-macos-x86_64.tar.gz` | `bw-ssh-agent-macos-x86_64` |
+| Linux (x86_64) | `x86_64-unknown-linux-gnu` | `bw-ssh-agent-linux-x86_64.tar.gz` | `bw-ssh-agent-linux-x86_64` |
+
+- **正式发布版（GitHub Releases）**：推送 `v*` 标签或手动触发 `Release` 工作流后，可在项目的 **Releases** 页面下载对应平台压缩包与统一的 `SHA256SUMS.txt`。
+- **最新构建产物（GitHub Actions Artifacts）**：每次向 `main` 分支 `push`、提交 PR 或手动触发 `CI` 工作流后，构建完成后会在对应工作流运行详情页的 **Artifacts** 区域按平台自动上传以上 4 个构建产物（内含对应平台压缩包及 `SHA256SUMS.txt`）。
+
+校验并解压示例（以 Linux / macOS 为例）：
+
+```bash
+sha256sum -c SHA256SUMS.txt        # macOS 可使用 shasum -a 256 -c SHA256SUMS.txt
+tar -xzf bw-ssh-agent-*.tar.gz
+chmod +x bw-ssh-agent
+# macOS 若提示“无法验证开发者”，可执行：
+# xattr -d com.apple.quarantine ./bw-ssh-agent
+```
 
 ### 方式二：从源码编译
 
@@ -152,50 +169,62 @@ ssh-add -L
 
 ## 项目结构
 
+项目采用严格的前后端分层 Cargo Workspace 架构，确保后端安全、密码学与代理核心代码可独立审计（后端 crate 不包含任何 GUI / 托盘 / 窗口系统依赖，前端 crate 不包含任何私钥、解密或 Bitwarden API 依赖）：
+
 ```text
 src/
-├── main.rs              程序入口与 CLI 参数解析
-├── config.rs            本地配置持久化与安全边界校验
-├── i18n.rs              中英文界面文案
-├── transport.rs         跨平台私有本地传输（Owner-only Named Pipe / 0600 Unix Socket）
-├── core/
-│   ├── models.rs        核心数据模型与快照结构
-│   ├── policy.rs        签名请求策略评估引擎
-│   └── routing.rs       目标主机密钥路由匹配引擎
+└── main.rs                  程序入口、CLI 解析与前后端依赖注入装配
+
+crates/shared/src/           共享契约层（数据模型、策略/路由纯引擎、IPC 协议、局部传输）
+├── lib.rs
+├── models.rs                核心数据模型、快照结构与端点格式化
+├── config.rs                本地配置持久化与安全边界校验
+├── policy.rs                签名请求策略评估引擎
+├── routing.rs               目标主机密钥路由匹配引擎
+├── transport.rs             跨平台私有本地传输（Owner-only Named Pipe / 0600 Unix Socket）
+├── ports.rs                 前后端解耦端口 trait（DaemonUiPort / DaemonControlPort）
+├── mcp_config.rs            MCP 客户端配置 JSON 与命令生成辅助
+└── ipc/                     本地 IPC 地址解析、协议定义与客户端
+
+crates/backend/src/            可独立审计的无头后端层（零 GUI/托盘依赖）
+├── lib.rs
 ├── bitwarden/
-│   ├── mod.rs           服务端点解析与 HTTPS 安全校验
-│   ├── crypto.rs        PBKDF2 / Argon2id / HKDF / AES-CBC-HMAC / RSA-OAEP 解密
-│   └── api.rs           Bitwarden Identity & Vault API 客户端
+│   ├── mod.rs               服务端点解析与 HTTPS 安全校验
+│   ├── crypto.rs            PBKDF2 / Argon2id / HKDF / AES-CBC-HMAC / RSA-OAEP 解密
+│   └── api.rs               Bitwarden Identity & Vault API 客户端
 ├── agent/
-│   ├── mod.rs           SSH Agent 端点格式化
-│   ├── protocol.rs      OpenSSH Agent 二进制协议编解码
-│   ├── server.rs        只读 SSH Agent 服务端
-│   ├── signer.rs        RSA / Ed25519 / ECDSA OpenSSH 签名器
-│   └── peer_context.rs  跨平台对端进程 TCP 端点与命令行目标探测
-├── ipc/
-│   ├── mod.rs           本地 IPC 端点地址生成
-│   ├── protocol.rs      守护进程与 UI/MCP 进程间通信协议
-│   ├── server.rs        有界 IPC 服务端
-│   └── client.rs        IPC 客户端
+│   ├── mod.rs               SSH Agent 端点类型导出
+│   ├── protocol.rs          OpenSSH Agent 二进制协议编解码
+│   ├── server.rs            只读 SSH Agent 服务端
+│   ├── signer.rs            RSA / Ed25519 / ECDSA OpenSSH 签名器
+│   └── peer_context.rs      跨平台对端进程 TCP 端点与命令行目标探测
 ├── daemon/
-│   ├── mod.rs           守护进程核心状态机与生命周期管理
-│   ├── event_loop.rs    无头系统托盘事件循环
-│   ├── sync.rs          后台定时同步调度器
-│   └── tray.rs          系统托盘图标与菜单
-├── mcp/
-│   └── mod.rs           只读 JSON-RPC 2.0 MCP stdio 服务端
+│   ├── mod.rs               守护进程核心状态机与审批队列（通过 DaemonUiPort 通知前端）
+│   └── sync.rs              后台定时同步调度器
+├── ipc_server.rs            有界 IPC 服务端
+└── mcp.rs                   只读 JSON-RPC 2.0 MCP stdio 服务端
+
+crates/frontend/src/           桌面前端层（仅通过 IPC 与端口 trait 与后端通信）
+├── lib.rs
+├── i18n.rs                  中英文界面文案
+├── tray/
+│   ├── mod.rs               系统托盘图标与菜单渲染
+│   ├── event_loop.rs        无头系统托盘事件循环
+│   └── host.rs              UI 子进程启动与窗口管理（实现 DaemonUiPort）
 └── ui/
-    ├── mod.rs           通用 UI 组件与图标渲染
-    ├── theme.rs         浅色/深色主题配置
-    ├── positioning.rs   右下角弹窗工作区定位
-    ├── approve_popup.rs 签名确认弹窗
-    └── main_window/     主控制面板各标签页模块
+    ├── mod.rs               通用 UI 组件与图标渲染
+    ├── layout.rs            响应式 Flexible 布局原语
+    ├── theme.rs             浅色/深色主题配置
+    ├── positioning.rs       右下角弹窗工作区定位
+    ├── approve_popup.rs     签名确认弹窗
+    └── main_window/         主控制面板各标签页模块
 ```
 
 ## 开发与测试
 
 ```bash
-cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
-cargo build --release
+cargo test --all-targets
+cargo test -p bw-ssh-agent-backend
+cargo build --release --locked
 ```

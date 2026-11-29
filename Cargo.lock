@@ -536,33 +536,10 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "bitwarden-ssh-agent"
 version = "0.1.0"
 dependencies = [
- "aes",
- "argon2",
- "base64 0.22.1",
- "cbc",
- "chrono",
+ "bw-ssh-agent-backend",
+ "bw-ssh-agent-frontend",
+ "bw-ssh-agent-shared",
  "clap",
- "directories",
- "eframe",
- "egui",
- "hkdf",
- "hmac",
- "libc",
- "pbkdf2",
- "rsa",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "signature",
- "ssh-key",
- "subtle",
- "sys-locale",
- "tray-icon",
- "ureq",
- "uuid",
- "windows-sys 0.61.2",
- "zeroize",
 ]
 
 [[package]]
@@ -628,6 +605,62 @@ name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
+name = "bw-ssh-agent-backend"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "base64 0.22.1",
+ "bw-ssh-agent-shared",
+ "cbc",
+ "chrono",
+ "hkdf",
+ "hmac",
+ "libc",
+ "pbkdf2",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "signature",
+ "ssh-key",
+ "subtle",
+ "ureq",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "bw-ssh-agent-frontend"
+version = "0.1.0"
+dependencies = [
+ "bw-ssh-agent-shared",
+ "chrono",
+ "eframe",
+ "egui",
+ "sys-locale",
+ "tray-icon",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "bw-ssh-agent-shared"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "directories",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
 
 [[package]]
 name = "bytemuck"

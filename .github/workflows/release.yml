@@ -11,25 +11,29 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - platform: windows-x86_64
+            os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: bw-ssh-agent-windows-x86_64.zip
             bin: bw-ssh-agent.exe
-          - os: macos-latest
+          - platform: macos-aarch64
+            os: macos-latest
             target: aarch64-apple-darwin
             asset: bw-ssh-agent-macos-aarch64.tar.gz
             bin: bw-ssh-agent
-          - os: macos-latest
+          - platform: macos-x86_64
+            os: macos-latest
             target: x86_64-apple-darwin
             asset: bw-ssh-agent-macos-x86_64.tar.gz
             bin: bw-ssh-agent
-          - os: ubuntu-latest
+          - platform: linux-x86_64
+            os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: bw-ssh-agent-linux-x86_64.tar.gz
             bin: bw-ssh-agent
@@ -80,13 +84,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin }}" dist\
           Copy-Item README.md dist\
-          Compress-Archive -Path "dist\${{ matrix.bin }}", "dist\README.md" -DestinationPath "${{ matrix.asset }}"
+          Compress-Archive -Path "dist\${{ matrix.bin }}", "dist\README.md" -DestinationPath "${{ matrix.asset }}" -Force
 
-      - name: Upload build artifact
+      - name: Upload build artifact (${{ matrix.platform }})
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
+          name: bw-ssh-agent-${{ matrix.platform }}
           path: ${{ matrix.asset }}
+          if-no-files-found: error
 
   release:
     name: Create GitHub Release

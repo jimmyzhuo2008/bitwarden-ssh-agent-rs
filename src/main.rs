@@ -1,16 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod agent;
-mod bitwarden;
-mod config;
-mod core;
-mod daemon;
-mod i18n;
-mod ipc;
-mod mcp;
-mod transport;
-mod ui;
+use std::sync::{Arc, mpsc};
 
+use bw_ssh_agent_backend::{daemon, mcp};
+use bw_ssh_agent_frontend::tray::event_loop::{TrayNotifier, run_headless_tray_loop};
+use bw_ssh_agent_frontend::tray::host::DesktopUiHost;
+use bw_ssh_agent_frontend::ui;
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -55,6 +50,16 @@ struct Cli {
     open: bool,
 }
 
+fn run_desktop_daemon(open_main_on_start: bool) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    let notifier = TrayNotifier::new(tx);
+    let ui_host = Arc::new(DesktopUiHost::new(notifier.clone()));
+
+    daemon::run(open_main_on_start, ui_host, move |control| {
+        run_headless_tray_loop(control, &notifier, rx)
+    })
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -62,7 +67,7 @@ fn main() {
         mcp::run_stdio()
     } else {
         match cli.ui {
-            None => daemon::run(cli.open),
+            None => run_desktop_daemon(cli.open),
             Some(UiMode::Main) => ui::main_window::run(),
             Some(UiMode::Approve) => match cli.request_id {
                 Some(id) => ui::approve_popup::run(id),
